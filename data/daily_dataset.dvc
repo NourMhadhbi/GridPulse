@@ -1,0 +1,6 @@
+outs:
+- md5: c7f2adbaba0af16ab070060ebb20f918.dir
+  size: 374474453
+  nfiles: 112
+  hash: md5
+  path: daily_dataset

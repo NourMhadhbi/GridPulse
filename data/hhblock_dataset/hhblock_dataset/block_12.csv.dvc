@@ -1,0 +1,5 @@
+outs:
+- md5: a5f112a2455eeec145806921a5084a01
+  size: 16063768
+  hash: md5
+  path: block_12.csv

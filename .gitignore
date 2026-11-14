@@ -3,8 +3,13 @@ MLOPS_env/
 .venv/
 
 # Données locales
-data/
-
+#data/
+# data/*
+# !data/*.dvc
+data/**
+!data/
+!data/**/
+!data/**/*.dvc
 #Données parquet
 notebooks/data
 

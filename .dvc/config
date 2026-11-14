@@ -1,0 +1,7 @@
+[core]
+    remote = dagshub-s3
+['remote "dagshub"']
+    url = https://dagshub.com/safabid95/GridPulse.dvc
+['remote "dagshub-s3"']
+    url = s3://dvc
+    endpointurl = https://dagshub.com/safabid95/GridPulse.s3

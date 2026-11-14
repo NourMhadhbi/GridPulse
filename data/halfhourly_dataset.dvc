@@ -1,0 +1,6 @@
+outs:
+- md5: 262447a8f007d250b2f2f2652f7af8aa.dir
+  size: 7865680019
+  nfiles: 112
+  hash: md5
+  path: halfhourly_dataset
