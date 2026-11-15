@@ -3,3 +3,4 @@ pyarrow
 matplotlib 
 ipykernel
 openpyxl
+scipy
