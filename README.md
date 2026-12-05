@@ -174,6 +174,42 @@ La documentation interactive est disponible sur `http://127.0.0.1:8000/docs`. `G
 
 Au démarrage, l'API prépare la table `forecast_predictions` dans PostgreSQL et autorise une valeur réelle nulle pour les prévisions qui n'ont pas encore été mesurées. Chaque requête valide à `POST /predict` enregistre ou met à jour la prévision du foyer, pour la date et la version du modèle utilisées. Si PostgreSQL est indisponible, l'API signale l'échec au lieu de renvoyer une réponse de succès non persistée.
 
+L'API expose également `/metrics` au format Prometheus avec le nombre et la durée des requêtes HTTP. Après avoir installé les dépendances Python de `notebooks/requirements.txt`, démarre l'API dans un terminal :
+
+```powershell
+python -m pip install prometheus-client
+python -m uvicorn api.main:app --reload
+```
+
+Dans un autre terminal à la racine du dépôt, démarre Prometheus :
+
+```powershell
+docker compose pull prometheus
+docker compose up -d prometheus
+```
+
+Prometheus collecte les métriques toutes les 15 secondes via `host.docker.internal:8000/metrics`. Consulte `http://127.0.0.1:9090/targets` pour vérifier que la cible `gridpulse-api` est `UP`, puis `http://127.0.0.1:9090` pour explorer les métriques HTTP et les métriques de qualité (`gridpulse_forecast_mae_kwh`, `gridpulse_forecast_rmse_kwh`, `gridpulse_forecast_wape_percent`).
+
+`GET /model-metrics` renvoie aussi le nombre de prévisions évaluées, le MAE, le RMSE et le WAPE du modèle actuellement servi. Ces indicateurs utilisent les lignes de `forecast_predictions` qui ont une consommation réelle (`actual_kwh`). Les métriques déjà disponibles mesurent le jeu de test chargé ; les prévisions en production ne seront évaluées qu'une fois leur consommation réelle renseignée.
+
+Quand la consommation d'un foyer est connue, `PUT /actuals` renseigne les prévisions correspondantes encore en attente. L'endpoint ne modifie pas les valeurs réelles déjà présentes (notamment celles du jeu de test) et renvoie `404` si aucune prévision en attente n'existe pour le foyer et la date. La consommation doit être positive ou nulle. Exemple dans PowerShell, avec l'identifiant et la date de la prévision réelle :
+
+```powershell
+$body = @{
+    household_id = "IDENTIFIANT_DU_FOYER"
+    forecast_date = "2026-12-06"
+    actual_kwh = 12.34
+} | ConvertTo-Json
+
+Invoke-RestMethod `
+    -Uri http://127.0.0.1:8000/actuals `
+    -Method Put `
+    -ContentType "application/json" `
+    -Body $body
+```
+
+Une fois la valeur réelle enregistrée, `GET /model-metrics` et les métriques Prometheus incluent automatiquement cette prévision dans l'évaluation du modèle champion.
+
 ## 7. Question métier
 
 | Question                                      | Intérêt                                                                |

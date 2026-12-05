@@ -1,10 +1,11 @@
 import logging
 import math
 import os
+import time
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
-from typing import Annotated, AsyncIterator
+from typing import Annotated, AsyncIterator, Awaitable, Callable
 
 import mlflow
 import mlflow.sklearn
@@ -13,8 +14,17 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from mlflow.tracking import MlflowClient
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    Counter,
+    Gauge,
+    Histogram,
+    generate_latest,
+)
 from psycopg import Error as PsycopgError
 from psycopg import connect
+from starlette.requests import Request
+from starlette.responses import Response
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +39,40 @@ _client = MlflowClient()
 _model_version = _client.get_model_version_by_alias(MODEL_NAME, MODEL_ALIAS)
 _model = mlflow.sklearn.load_model(f"models:/{MODEL_NAME}@{MODEL_ALIAS}")
 _feature_names = list(_model.feature_names_in_)
+HTTP_REQUESTS = Counter(
+    "gridpulse_http_requests_total",
+    "Nombre de requêtes HTTP reçues par l'API.",
+    ("method", "handler", "status"),
+)
+HTTP_REQUEST_DURATION = Histogram(
+    "gridpulse_http_request_duration_seconds",
+    "Durée des requêtes HTTP de l'API en secondes.",
+    ("method", "handler"),
+)
+FORECAST_EVALUATION_UP = Gauge(
+    "gridpulse_forecast_evaluation_up",
+    "Indique si les métriques de qualité du modèle ont pu être calculées.",
+)
+FORECAST_EVALUATION_COUNT = Gauge(
+    "gridpulse_forecast_evaluated_predictions",
+    "Nombre de prévisions évaluées avec une consommation réelle.",
+    ("model", "version"),
+)
+FORECAST_MAE = Gauge(
+    "gridpulse_forecast_mae_kwh",
+    "Erreur absolue moyenne des prévisions évaluées, en kWh.",
+    ("model", "version"),
+)
+FORECAST_RMSE = Gauge(
+    "gridpulse_forecast_rmse_kwh",
+    "Racine de l'erreur quadratique moyenne des prévisions évaluées, en kWh.",
+    ("model", "version"),
+)
+FORECAST_WAPE = Gauge(
+    "gridpulse_forecast_wape_percent",
+    "Erreur absolue pondérée des prévisions évaluées, en pourcentage.",
+    ("model", "version"),
+)
 
 
 def database_settings() -> dict[str, str | int]:
@@ -102,12 +146,60 @@ app = FastAPI(
 )
 
 
+@app.middleware("http")
+async def record_http_metrics(
+    request: Request,
+    call_next: Callable[[Request], Awaitable[Response]],
+) -> Response:
+    started_at = time.perf_counter()
+    handler = "unmatched"
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        route = request.scope.get("route")
+        if route is not None:
+            handler = route.path
+        return response
+    finally:
+        HTTP_REQUESTS.labels(
+            method=request.method,
+            handler=handler,
+            status=str(status_code),
+        ).inc()
+        HTTP_REQUEST_DURATION.labels(
+            method=request.method,
+            handler=handler,
+        ).observe(time.perf_counter() - started_at)
+
+
 class ForecastRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     household_id: str = Field(min_length=1)
     forecast_date: date
     features: dict[str, Annotated[float, Field(allow_inf_nan=False)]]
+
+
+class ActualConsumptionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    household_id: str = Field(min_length=1)
+    forecast_date: date
+    actual_kwh: Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
+
+class UpdatedModelVersion(BaseModel):
+    model: str
+    version: str
+
+
+class ActualConsumptionResponse(BaseModel):
+    household_id: str
+    forecast_date: date
+    actual_kwh: float
+    updated_predictions: int
+    model_versions: list[UpdatedModelVersion]
 
 
 @app.get("/health")
@@ -123,6 +215,126 @@ def health() -> dict[str, str]:
 @app.get("/schema")
 def input_schema() -> dict[str, list[str]]:
     return {"required_features": _feature_names}
+
+
+def forecast_evaluation() -> dict[str, float | int | None | str]:
+    try:
+        with connect(**database_settings()) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT
+                        count(*),
+                        avg(abs(actual_kwh - predicted_kwh)),
+                        sqrt(avg(power(actual_kwh - predicted_kwh, 2))),
+                        100 * sum(abs(actual_kwh - predicted_kwh))
+                            / NULLIF(sum(abs(actual_kwh)), 0)
+                    FROM forecast_predictions
+                    WHERE model_name = %s
+                      AND model_version = %s
+                      AND actual_kwh IS NOT NULL
+                    """,
+                    (MODEL_NAME, str(_model_version.version)),
+                )
+                count, mae, rmse, wape = cursor.fetchone()
+    except PsycopgError:
+        logger.exception("Impossible de calculer les métriques de qualité du modèle.")
+        raise HTTPException(
+            status_code=503,
+            detail="Les métriques du modèle sont indisponibles.",
+        ) from None
+
+    return {
+        "model": MODEL_NAME,
+        "version": str(_model_version.version),
+        "evaluated_predictions": count,
+        "mae_kwh": mae,
+        "rmse_kwh": rmse,
+        "wape_percent": wape,
+    }
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics() -> Response:
+    try:
+        evaluation = forecast_evaluation()
+    except HTTPException:
+        FORECAST_EVALUATION_UP.set(0)
+        logger.exception("Les métriques métier ne sont pas incluses dans ce scrape.")
+    else:
+        FORECAST_EVALUATION_UP.set(1)
+        labels = (MODEL_NAME, str(_model_version.version))
+        FORECAST_EVALUATION_COUNT.labels(*labels).set(
+            evaluation["evaluated_predictions"]
+        )
+        if evaluation["mae_kwh"] is None:
+            FORECAST_MAE.remove(*labels)
+            FORECAST_RMSE.remove(*labels)
+            FORECAST_WAPE.remove(*labels)
+        else:
+            FORECAST_MAE.labels(*labels).set(evaluation["mae_kwh"])
+            FORECAST_RMSE.labels(*labels).set(evaluation["rmse_kwh"])
+            if evaluation["wape_percent"] is None:
+                FORECAST_WAPE.remove(*labels)
+            else:
+                FORECAST_WAPE.labels(*labels).set(evaluation["wape_percent"])
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
+@app.get("/model-metrics")
+def model_metrics() -> dict[str, float | int | None | str]:
+    return forecast_evaluation()
+
+
+@app.put("/actuals")
+def record_actual_consumption(
+    request: ActualConsumptionRequest,
+) -> ActualConsumptionResponse:
+    try:
+        with connect(**database_settings()) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    UPDATE forecast_predictions
+                    SET actual_kwh = %s,
+                        updated_at = now()
+                    WHERE household_id = %s
+                      AND forecast_date = %s
+                      AND actual_kwh IS NULL
+                    RETURNING model_name, model_version
+                    """,
+                    (
+                        request.actual_kwh,
+                        request.household_id,
+                        request.forecast_date,
+                    ),
+                )
+                updated_models = cursor.fetchall()
+    except PsycopgError:
+        logger.exception("Impossible d'enregistrer une consommation réelle.")
+        raise HTTPException(
+            status_code=503,
+            detail="La consommation réelle n'a pas pu être enregistrée.",
+        ) from None
+
+    if not updated_models:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "Aucune prévision en attente trouvée pour ce foyer et cette date."
+            ),
+        )
+
+    return ActualConsumptionResponse(
+        household_id=request.household_id,
+        forecast_date=request.forecast_date,
+        actual_kwh=request.actual_kwh,
+        updated_predictions=len(updated_models),
+        model_versions=[
+            UpdatedModelVersion(model=model_name, version=version)
+            for model_name, version in updated_models
+        ],
+    )
 
 
 @app.post("/predict")

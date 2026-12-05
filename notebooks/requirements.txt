@@ -13,3 +13,4 @@ uvicorn
 s3fs
 psycopg[binary]
 python-dotenv
+prometheus-client
