@@ -190,6 +190,23 @@ docker compose up -d prometheus
 
 Prometheus collecte les métriques toutes les 15 secondes via `host.docker.internal:8000/metrics`. Consulte `http://127.0.0.1:9090/targets` pour vérifier que la cible `gridpulse-api` est `UP`, puis `http://127.0.0.1:9090` pour explorer les métriques HTTP et les métriques de qualité (`gridpulse_forecast_mae_kwh`, `gridpulse_forecast_rmse_kwh`, `gridpulse_forecast_wape_percent`).
 
+#### Tableau de bord Grafana
+
+Ajoute un mot de passe local non partagé dans `.env` :
+
+```text
+GRAFANA_ADMIN_PASSWORD=choisir-un-mot-de-passe-local
+```
+
+Puis, à la racine du dépôt, télécharge et démarre Grafana :
+
+```powershell
+docker compose pull grafana
+docker compose up -d grafana
+```
+
+Ouvre `http://127.0.0.1:3001` et connecte-toi avec l'utilisateur `admin` et le mot de passe défini dans `.env`. Le port local `3001` est redirigé vers le port `3000` de Grafana pour éviter les conflits avec un autre service. La source Prometheus et le tableau de bord **GridPulse - Monitoring** sont provisionnés automatiquement. Le tableau affiche la disponibilité de l'API, le débit de requêtes, la latence p95, les erreurs HTTP 5xx, le MAE/RMSE/WAPE et le nombre de prévisions évaluées. La cible `gridpulse-api` doit être `UP` dans Prometheus pour que les panneaux aient des données.
+
 `GET /model-metrics` renvoie aussi le nombre de prévisions évaluées, le MAE, le RMSE et le WAPE du modèle actuellement servi. Ces indicateurs utilisent les lignes de `forecast_predictions` qui ont une consommation réelle (`actual_kwh`). Les métriques déjà disponibles mesurent le jeu de test chargé ; les prévisions en production ne seront évaluées qu'une fois leur consommation réelle renseignée.
 
 Quand la consommation d'un foyer est connue, `PUT /actuals` renseigne les prévisions correspondantes encore en attente. L'endpoint ne modifie pas les valeurs réelles déjà présentes (notamment celles du jeu de test) et renvoie `404` si aucune prévision en attente n'existe pour le foyer et la date. La consommation doit être positive ou nulle. Exemple dans PowerShell, avec l'identifiant et la date de la prévision réelle :
