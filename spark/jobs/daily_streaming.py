@@ -6,6 +6,7 @@ from pyspark.sql.types import (
     BooleanType,
     DoubleType,
     LongType,
+    MapType,
     StringType,
     StructField,
     StructType,
@@ -20,6 +21,7 @@ EVENT_SCHEMA = StructType(
         StructField("consumption_kwh", DoubleType(), True),
         StructField("reading_count", LongType(), True),
         StructField("usable", BooleanType(), True),
+        StructField("features_json", StringType(), True),
     ]
 )
 
@@ -65,6 +67,9 @@ def main() -> None:
         & (col("reading_count") >= 0)
         & (col("reading_count") <= 48)
         & (col("usable") == True)
+        & from_json(
+            col("features_json"), MapType(StringType(), DoubleType())
+        ).isNotNull()
     )
     def write_batch(batch, batch_id: int) -> None:
         valid_batch = batch.filter(quality_pass).dropDuplicates(

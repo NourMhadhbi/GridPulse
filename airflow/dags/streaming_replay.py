@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from airflow import DAG
 from airflow.operators.bash import BashOperator
@@ -27,3 +27,20 @@ with DAG(
         ),
         retries=0,
     )
+
+    predict_stream_forecasts = BashOperator(
+        task_id="predict_stream_forecasts",
+        bash_command=(
+            "python /opt/airflow/scripts/predict_stream_replay.py "
+            "--api-url http://api:8000 "
+            "--events /opt/airflow/data/stream_replay_events.jsonl "
+            "--stream-output /opt/airflow/data/processed/realtime_stream_recovery "
+            "--output-dir /opt/airflow/data/processed/realtime_stream_predictions "
+            "--timeout-seconds 1800 "
+            "--poll-interval-seconds 10"
+        ),
+        execution_timeout=timedelta(minutes=31),
+        retries=0,
+    )
+
+    publish_daily_events >> predict_stream_forecasts

@@ -282,7 +282,7 @@ python scripts\build_historical_predict_payload.py --forecast-date 2014-01-15
 
 La date choisie doit exister dans le jeu de test et disposer de variables historiques complètes. Tu peux aussi filtrer un foyer avec `--household-id MAC000003`. Après chaque génération, ouvre `http://127.0.0.1:8082`, connecte-toi avec les identifiants définis dans `.env`, active le DAG `gridpulse_historical_forecast_replay` s'il est en pause et déclenche-le manuellement. Consulte le journal de la tâche `replay_historical_forecast` pour la prévision et son écart avec la valeur observée. Après une modification du code Airflow, reconstruis et recrée les services avec `docker compose --profile airflow up -d --build --force-recreate airflow-init airflow-webserver airflow-scheduler`. Le suivi de dérive restera `insufficient_data` tant qu'il n'y aura pas 30 prévisions de fonctionnement persistées ; ce DAG de rejeu ne les alimente volontairement pas.
 
-Cette configuration locale utilise SQLite et `SequentialExecutor` pour limiter les ressources et éviter de mélanger la base Airflow avec les tables métier/MLflow. Elle sert au développement et à la démonstration, pas à un déploiement de production.
+Cette configuration locale utilise une base PostgreSQL dédiée à Airflow et `SequentialExecutor`. La base de métadonnées Airflow reste séparée des tables métier/MLflow et évite les verrous SQLite entre le scheduler et le webserver. Elle sert au développement et à la démonstration, pas à un déploiement de production.
 
 #### Traitement historique batch et simulation Kafka/Spark Streaming
 
@@ -291,7 +291,7 @@ Le pipeline sépare les périodes pour éviter de traiter deux fois les mêmes j
 - **Batch Spark** : les agrégats journaliers Silver antérieurs au `2014-01-01` sont filtrés et écrits dans `data/processed/historical_batch`.
 - **Streaming simulé** : une petite tranche du `2014-01-01` au `2014-02-28` est préparée sur l'hôte, publiée dans Kafka par Airflow, puis validée en continu par Spark Structured Streaming. Les événements valides sont écrits dans `data/processed/realtime_stream`; les événements rejetés sont conservés dans `data/processed/rejected_stream`.
 
-Le jeu s'arrête en 2014 : « temps réel » désigne ici un **rejeu historique chronologique avec une pause entre les messages**, et non une source live actuelle. Cette première étape ingère et valide des agrégats journaliers ; elle ne calcule pas encore les variables du modèle ni des prévisions.
+Le jeu s'arrête en 2014 : « temps réel » désigne ici un **rejeu historique chronologique avec une pause entre les messages**, et non une source live actuelle. Les variables sont préparées sur l'hôte à partir des données historiques, puis transmises dans les événements Kafka. Spark valide et stocke les agrégats et leurs variables ; Airflow appelle ensuite l'API pour calculer les prévisions.
 
 Lancer d'abord le batch historique :
 
@@ -299,7 +299,7 @@ Lancer d'abord le batch historique :
 docker compose --profile data-pipeline run --build --rm spark-batch
 ```
 
-Préparer ensuite un flux d'une semaine pour 20 foyers maximum. Le script lit les Parquet localement avec l'environnement Python du projet et écrit un JSONL lisible par Airflow, sans faire lire les Parquet au conteneur :
+Vérifie que l'API et le modèle champion sont démarrés, puis prépare un flux d'une semaine pour 20 foyers maximum. Le script lit les Parquet localement avec l'environnement Python du projet, calcule les variables requises par la version servie de l'API et écrit un JSONL lisible par Airflow :
 
 ```powershell
 python scripts\prepare_stream_replay.py --start-date 2014-01-01 --end-date 2014-01-07 --max-households 20
@@ -312,7 +312,7 @@ docker compose --profile data-pipeline --profile airflow up -d --build kafka kaf
 docker compose ps
 ```
 
-Dans `http://127.0.0.1:8082`, active puis déclenche manuellement le DAG `gridpulse_streaming_replay`. Il publie les événements dans le topic `gridpulse.daily.readings` à raison d'environ 10 messages par seconde. Spark consomme ensuite le topic, par micro-lots de 20 messages, et ses journaux affichent le nombre de lignes valides et rejetées par micro-lot. Le service Spark reste en écoute après la fin du rejeu, mais n'effectue plus de calcul coûteux en l'absence de nouveaux messages.
+Dans `http://127.0.0.1:8082`, active puis déclenche manuellement le DAG `gridpulse_streaming_replay`. Il publie les événements dans le topic `gridpulse.daily.readings` à raison d'environ 10 messages par seconde. Spark consomme ensuite le topic, par micro-lots de 20 messages, et ses journaux affichent le nombre de lignes valides et rejetées par micro-lot. Après la publication, la tâche Airflow `predict_stream_forecasts` attend que Spark ait écrit les événements, associe chaque agrégat accepté à ses variables préparées et appelle `/predict?persist=false` pour chaque foyer-jour. Les prévisions, valeurs réelles et erreurs sont enregistrées dans `data/processed/realtime_stream_predictions/<replay_id>.parquet`; le DAG affiche aussi MAE, RMSE et WAPE dans ses journaux. Les appels ne modifient pas les tables ni les métriques de l'API. Cette évaluation de démonstration utilise la météo observée à la date cible. Le service Spark reste en écoute après la fin du rejeu, mais n'effectue plus de calcul coûteux en l'absence de nouveaux messages.
 
 Vérifier la sortie depuis PowerShell :
 
@@ -323,7 +323,7 @@ Get-ChildItem .\data\processed\rejected_stream_recovery -Recurse -Filter *.json
 docker compose logs --tail 50 spark-streaming
 ```
 
-Le réseau Compose `data-pipeline` est dédié à Kafka, Spark Streaming et au scheduler Airflow, afin que le nom de service `kafka` soit résolu de façon cohérente, indépendamment du réseau des autres services GridPulse. Le service `kafka-init` crée le topic et attend la disponibilité effective de l'API Kafka avant que Spark ne démarre. Le contrôle de santé Kafka teste l'ouverture du port local du broker. Pour un petit rejeu local, Spark utilise un cœur, limite chaque micro-lot à 20 messages et réduit le nombre de partitions shuffle. Les écritures Parquet/JSON sont isolées par numéro de micro-lot et remplacées de façon idempotente si Spark doit reprendre un lot.
+Le réseau Compose `data-pipeline` est dédié à Kafka et Spark ; le scheduler Airflow est également connecté au réseau applicatif pour appeler l'API, et au réseau de données pour publier dans Kafka. Le service `kafka-init` crée le topic et attend la disponibilité effective de l'API Kafka avant que Spark ne démarre. Le contrôle de santé Kafka teste l'ouverture du port local du broker. Pour un petit rejeu local, Spark utilise un cœur, limite chaque micro-lot à 20 messages et réduit le nombre de partitions shuffle. Les écritures Parquet/JSON sont isolées par numéro de micro-lot et remplacées de façon idempotente si Spark doit reprendre un lot. Le scheduler Airflow peut écrire uniquement dans `data/processed` afin d'enregistrer le Parquet des prévisions ; les autres données sont montées en lecture seule.
 
 En cas de récupération après une panne Kafka/Spark, ne réutilise pas les anciens checkpoints : la configuration dédiée écrit alors dans `data/processed/realtime_stream_recovery` et `data/processed/checkpoints/daily_stream_recovery`. Les anciens résultats et checkpoints restent conservés pour diagnostic. Après une modification des DAG ou scripts, reconstruis l'image Airflow avec `docker compose --profile airflow up -d --build --force-recreate airflow-init airflow-webserver airflow-scheduler`.
 

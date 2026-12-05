@@ -197,17 +197,26 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.airflow
-    command: ["python", "/opt/airflow/scripts/init_airflow.py"]
+    entrypoint: ["python"]
+    command: ["/opt/airflow/scripts/init_airflow.py"]
     environment:
       AIRFLOW_ADMIN_USERNAME: ${AIRFLOW_ADMIN_USERNAME:-admin}
       AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:-}
       AIRFLOW__CORE__EXECUTOR: SequentialExecutor
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: sqlite:////opt/airflow/airflow.db
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/airflow
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
     user: "${AIRFLOW_UID:-50000}:0"
     volumes:
       - airflow_data:/opt/airflow
       - ./scripts:/opt/airflow/scripts:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
     restart: "no"
 
   airflow-webserver:
@@ -221,7 +230,9 @@ services:
       AIRFLOW_ADMIN_USERNAME: ${AIRFLOW_ADMIN_USERNAME:-admin}
       AIRFLOW__CORE__EXECUTOR: SequentialExecutor
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: sqlite:////opt/airflow/airflow.db
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/airflow
+      AIRFLOW__WEBSERVER__WEB_SERVER_MASTER_TIMEOUT: "600"
+      AIRFLOW__WEBSERVER__WORKERS: "1"
       AIRFLOW__WEBSERVER__EXPOSE_CONFIG: "false"
     ports:
       - "127.0.0.1:8082:8080"
@@ -248,13 +259,14 @@ services:
     environment:
       AIRFLOW__CORE__EXECUTOR: SequentialExecutor
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: sqlite:////opt/airflow/airflow.db
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/airflow
     user: "${AIRFLOW_UID:-50000}:0"
     volumes:
       - airflow_data:/opt/airflow
       - ./airflow/dags:/opt/airflow/dags:ro
       - ./scripts:/opt/airflow/scripts:ro
       - ./data:/opt/airflow/data:ro
+      - ./data/processed:/opt/airflow/data/processed
     networks:
       - default
       - data-pipeline

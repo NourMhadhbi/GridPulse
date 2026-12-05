@@ -37,7 +37,7 @@ def get_api_features(api_url: str) -> list[str]:
 def read_sources():
     daily = pd.read_parquet(SILVER / "daily.parquet")
     daily["day"] = pd.to_datetime(daily["day"]).dt.normalize()
-    daily = daily.loc[daily["utilisable"], ["LCLid", "day", "somme"]]
+    daily = daily.loc[daily["utilisable"], ["LCLid", "day", "somme", "n"]]
     daily = daily.set_index("LCLid").sort_index()
 
     households = pd.read_parquet(SILVER / "foyers.parquet")

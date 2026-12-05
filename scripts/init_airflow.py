@@ -3,6 +3,9 @@ import os
 import subprocess
 import sys
 
+import psycopg2
+from psycopg2 import sql
+
 
 def run_airflow(*arguments: str, capture_output: bool = False) -> subprocess.CompletedProcess:
     return subprocess.run(
@@ -13,12 +16,36 @@ def run_airflow(*arguments: str, capture_output: bool = False) -> subprocess.Com
     )
 
 
+def ensure_airflow_database() -> None:
+    connection = psycopg2.connect(
+        dbname=os.environ["POSTGRES_DB"],
+        user=os.environ["POSTGRES_USER"],
+        password=os.environ["POSTGRES_PASSWORD"],
+        host=os.environ.get("POSTGRES_HOST", "postgres"),
+        port=os.environ.get("POSTGRES_PORT", "5432"),
+    )
+    try:
+        connection.autocommit = True
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT 1 FROM pg_database WHERE datname = %s",
+                ("airflow",),
+            )
+            if cursor.fetchone() is None:
+                cursor.execute(
+                    sql.SQL("CREATE DATABASE {}").format(sql.Identifier("airflow"))
+                )
+    finally:
+        connection.close()
+
+
 def main() -> None:
     username = os.environ.get("AIRFLOW_ADMIN_USERNAME", "admin")
     password = os.environ.get("AIRFLOW_ADMIN_PASSWORD")
     if not password:
         raise ValueError("AIRFLOW_ADMIN_PASSWORD doit être défini.")
 
+    ensure_airflow_database()
     run_airflow("db", "migrate")
     result = run_airflow("users", "list", "--output", "json", capture_output=True)
     users = json.loads(result.stdout)

@@ -4,12 +4,11 @@ USER airflow
 
 RUN pip install --no-cache-dir \
     --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.10.5/constraints-3.12.txt" \
-    pandas pyarrow kafka-python
+    pandas pyarrow kafka-python psycopg2-binary
 
 COPY --chown=airflow:root airflow/dags /opt/airflow/dags
 COPY --chown=airflow:root scripts /opt/airflow/scripts
 
 ENV AIRFLOW__CORE__EXECUTOR=SequentialExecutor \
     AIRFLOW__CORE__LOAD_EXAMPLES=False \
-    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=sqlite:////opt/airflow/airflow.db \
     AIRFLOW__WEBSERVER__EXPOSE_CONFIG=False
