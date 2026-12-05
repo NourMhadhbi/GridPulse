@@ -23,6 +23,13 @@ with (
 
 class ForecastApiTests(unittest.TestCase):
     def setUp(self) -> None:
+        database_settings = patch(
+            "api.main.database_settings",
+            return_value={"dbname": "test_database"},
+        )
+        database_settings.start()
+        self.addCleanup(database_settings.stop)
+
         self.connection = MagicMock()
         self.cursor = MagicMock()
         self.connection.__enter__.return_value = self.connection
