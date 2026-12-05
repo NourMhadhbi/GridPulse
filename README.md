@@ -131,7 +131,24 @@ Le projet suit un parcours en cinq étapes, du fichier brut jusqu'à la surveill
 | Monitoring    | Suivre l'API, afficher les indicateurs et détecter la dérive des données | Prometheus, Grafana, Evidently                                     |
 | Transversal   | Orchestrer, automatiser et tester                                        | Airflow, GitHub Actions, Pytest, Deepchecks                        |
 
-Quand Evidently détecte une dérive importante des données, un nouvel entraînement des modèles est déclenché : c'est la boucle de ré-entraînement visible sur le schéma.
+Quand Evidently détecte une dérive importante des données, un nouvel entraînement est déclenché : c'est la boucle de ré-entraînement visible sur le schéma.
+
+### Démarrer le stockage local
+
+Le fichier `docker-compose.yml` démarre SeaweedFS (API S3 sur le port 8333) et PostgreSQL. Les ports sont liés à `127.0.0.1` pour limiter l'accès à la machine locale. Les données persistent dans des volumes Docker nommés.
+
+Depuis la racine du dépôt, copie `.env.example` vers `.env`, puis remplace les deux valeurs de démonstration par des secrets locaux. Ne partage pas et ne committe pas le fichier `.env`. Ensuite, récupère les images et démarre les services :
+
+```powershell
+Copy-Item .env.example .env
+# Modifie .env avec des valeurs locales non partagées.
+docker compose pull
+docker compose up -d
+docker compose ps
+docker compose exec postgres pg_isready
+```
+
+SeaweedFS est configuré pour créer les buckets `gridpulse-bronze` et `gridpulse-silver`. Les identifiants S3 locaux sont `SEAWEEDFS_ACCESS_KEY` et `SEAWEEDFS_SECRET_KEY` dans `.env`. Le déploiement `weed mini` est destiné au développement ; prévoir une configuration distribuée et des images épinglées avant toute utilisation en production.
 
 ### Servir la prévision J+1 en local
 

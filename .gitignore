@@ -25,3 +25,6 @@ mlruns/
 
 # Notebooks exécutés localement
 notebooks/executed/
+
+# Secrets de configuration locaux
+.env
