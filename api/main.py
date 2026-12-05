@@ -23,14 +23,20 @@ from prometheus_client import (
 )
 from psycopg import Error as PsycopgError
 from psycopg import connect
+from psycopg.types.json import Jsonb
 from starlette.requests import Request
 from starlette.responses import Response
+
+from api.drift_monitoring import evaluate_feature_drift
 
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL_NAME = "gridpulse-forecast"
 MODEL_ALIAS = "champion"
 DEFAULT_TRACKING_URI = "sqlite:///" + (ROOT / "mlflow.db").as_posix()
+DRIFT_WINDOW_LIMIT = 500
+DRIFT_MIN_SAMPLE_SIZE = 30
+DRIFT_PSI_THRESHOLD = 0.2
 logger = logging.getLogger(__name__)
 
 load_dotenv(ROOT / ".env")
@@ -72,6 +78,31 @@ FORECAST_WAPE = Gauge(
     "gridpulse_forecast_wape_percent",
     "Erreur absolue pondérée des prévisions évaluées, en pourcentage.",
     ("model", "version"),
+)
+FORECAST_DRIFT_UP = Gauge(
+    "gridpulse_feature_drift_evaluation_up",
+    "Indique si la dérive des variables a pu être évaluée.",
+    ("model", "version"),
+)
+FORECAST_DRIFT_SAMPLE_COUNT = Gauge(
+    "gridpulse_feature_drift_sample_size",
+    "Nombre de requêtes récentes utilisées pour évaluer la dérive.",
+    ("model", "version"),
+)
+FORECAST_DRIFTED_FEATURE_COUNT = Gauge(
+    "gridpulse_drifted_feature_count",
+    "Nombre de variables dont le PSI atteint le seuil d'alerte.",
+    ("model", "version"),
+)
+FORECAST_MAX_PSI = Gauge(
+    "gridpulse_feature_drift_max_psi",
+    "Plus grand PSI observé parmi les variables du modèle.",
+    ("model", "version"),
+)
+FORECAST_FEATURE_PSI = Gauge(
+    "gridpulse_feature_psi",
+    "Population Stability Index d'une variable d'entrée.",
+    ("model", "version", "feature"),
 )
 
 
@@ -125,6 +156,33 @@ def initialize_database() -> None:
             cursor.execute(
                 "ALTER TABLE forecast_predictions "
                 "ALTER COLUMN actual_kwh DROP NOT NULL"
+            )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS forecast_feature_observations (
+                    household_id TEXT NOT NULL,
+                    forecast_date DATE NOT NULL,
+                    model_name TEXT NOT NULL,
+                    model_version TEXT NOT NULL,
+                    features JSONB NOT NULL,
+                    observed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    PRIMARY KEY (
+                        household_id, forecast_date, model_name, model_version
+                    )
+                )
+                """
+            )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS forecast_drift_reference (
+                    model_name TEXT NOT NULL,
+                    model_version TEXT NOT NULL,
+                    reference_data JSONB NOT NULL,
+                    sample_size INTEGER NOT NULL CHECK (sample_size > 0),
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    PRIMARY KEY (model_name, model_version)
+                )
+                """
             )
 
 
@@ -254,6 +312,94 @@ def forecast_evaluation() -> dict[str, float | int | None | str]:
     }
 
 
+def forecast_drift_evaluation() -> dict[str, object]:
+    try:
+        with connect(**database_settings()) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT reference_data, sample_size
+                    FROM forecast_drift_reference
+                    WHERE model_name = %s AND model_version = %s
+                    """,
+                    (MODEL_NAME, str(_model_version.version)),
+                )
+                reference_row = cursor.fetchone()
+                if reference_row is None:
+                    return {
+                        "model": MODEL_NAME,
+                        "version": str(_model_version.version),
+                        "status": "baseline_missing",
+                        "reference_sample_size": 0,
+                        "sample_size": 0,
+                        "minimum_sample_size": DRIFT_MIN_SAMPLE_SIZE,
+                        "threshold": DRIFT_PSI_THRESHOLD,
+                        "drifted_features": [],
+                        "drifted_feature_count": 0,
+                        "max_psi": None,
+                        "features": [],
+                    }
+                reference, reference_size = reference_row
+                cursor.execute(
+                    """
+                    SELECT features
+                    FROM forecast_feature_observations
+                    WHERE model_name = %s AND model_version = %s
+                    ORDER BY observed_at DESC
+                    LIMIT %s
+                    """,
+                    (
+                        MODEL_NAME,
+                        str(_model_version.version),
+                        DRIFT_WINDOW_LIMIT,
+                    ),
+                )
+                observations = [row[0] for row in cursor.fetchall()]
+    except PsycopgError:
+        logger.exception("Impossible de lire les données de dérive dans PostgreSQL.")
+        raise HTTPException(
+            status_code=503,
+            detail="Le suivi de dérive est indisponible.",
+        ) from None
+
+    response: dict[str, object] = {
+        "model": MODEL_NAME,
+        "version": str(_model_version.version),
+        "reference_sample_size": reference_size,
+        "sample_size": len(observations),
+        "minimum_sample_size": DRIFT_MIN_SAMPLE_SIZE,
+        "threshold": DRIFT_PSI_THRESHOLD,
+    }
+    if len(observations) < DRIFT_MIN_SAMPLE_SIZE:
+        response.update(
+            {
+                "status": "insufficient_data",
+                "drifted_features": [],
+                "drifted_feature_count": 0,
+                "max_psi": None,
+                "features": [],
+            }
+        )
+        return response
+
+    try:
+        result = evaluate_feature_drift(
+            reference,
+            observations,
+            _feature_names,
+            threshold=DRIFT_PSI_THRESHOLD,
+        )
+    except (TypeError, ValueError):
+        logger.exception("La référence ou les observations de dérive sont invalides.")
+        raise HTTPException(
+            status_code=503,
+            detail="La référence ou les observations de dérive sont invalides.",
+        ) from None
+    response.update(result)
+    response["status"] = "drift_detected" if result["drifted_features"] else "stable"
+    return response
+
+
 @app.get("/metrics", include_in_schema=False)
 def metrics() -> Response:
     try:
@@ -278,12 +424,38 @@ def metrics() -> Response:
                 FORECAST_WAPE.remove(*labels)
             else:
                 FORECAST_WAPE.labels(*labels).set(evaluation["wape_percent"])
+    drift_labels = (MODEL_NAME, str(_model_version.version))
+    try:
+        drift = forecast_drift_evaluation()
+    except HTTPException:
+        FORECAST_DRIFT_UP.labels(*drift_labels).set(0)
+        logger.exception("Les métriques de dérive ne sont pas incluses dans ce scrape.")
+    else:
+        FORECAST_DRIFT_SAMPLE_COUNT.labels(*drift_labels).set(drift["sample_size"])
+        if drift["status"] in {"baseline_missing", "insufficient_data"}:
+            FORECAST_DRIFT_UP.labels(*drift_labels).set(0)
+            FORECAST_DRIFTED_FEATURE_COUNT.labels(*drift_labels).set(0)
+        else:
+            FORECAST_DRIFT_UP.labels(*drift_labels).set(1)
+            FORECAST_DRIFTED_FEATURE_COUNT.labels(*drift_labels).set(
+                drift["drifted_feature_count"]
+            )
+            FORECAST_MAX_PSI.labels(*drift_labels).set(drift["max_psi"])
+            for item in drift["features"]:
+                FORECAST_FEATURE_PSI.labels(
+                    *drift_labels, item["feature"]
+                ).set(item["psi"])
     return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/model-metrics")
 def model_metrics() -> dict[str, float | int | None | str]:
     return forecast_evaluation()
+
+
+@app.get("/drift-metrics")
+def drift_metrics() -> dict[str, object]:
+    return forecast_drift_evaluation()
 
 
 @app.put("/actuals")
@@ -338,7 +510,7 @@ def record_actual_consumption(
 
 
 @app.post("/predict")
-def predict(request: ForecastRequest) -> dict[str, float | str]:
+def predict(request: ForecastRequest, persist: bool = True) -> dict[str, float | str]:
     received = set(request.features)
     expected = set(_feature_names)
     missing = sorted(expected - received)
@@ -357,36 +529,58 @@ def predict(request: ForecastRequest) -> dict[str, float | str]:
         columns=_feature_names,
     )
     prediction = float(_model.predict(row)[0])
-    try:
-        with connect(**database_settings()) as connection:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    INSERT INTO forecast_predictions (
-                        household_id, forecast_date, model_name, model_version,
-                        actual_kwh, predicted_kwh, segment
-                    ) VALUES (%s, %s, %s, %s, NULL, %s, NULL)
-                    ON CONFLICT (
-                        household_id, forecast_date, model_name, model_version
+    if persist:
+        try:
+            with connect(**database_settings()) as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        INSERT INTO forecast_predictions (
+                            household_id, forecast_date, model_name, model_version,
+                            actual_kwh, predicted_kwh, segment
+                        ) VALUES (%s, %s, %s, %s, NULL, %s, NULL)
+                        ON CONFLICT (
+                            household_id, forecast_date, model_name, model_version
+                        )
+                        DO UPDATE SET
+                            predicted_kwh = EXCLUDED.predicted_kwh,
+                            updated_at = now()
+                        """,
+                        (
+                            request.household_id,
+                            request.forecast_date,
+                            MODEL_NAME,
+                            str(_model_version.version),
+                            prediction,
+                        ),
                     )
-                    DO UPDATE SET
-                        predicted_kwh = EXCLUDED.predicted_kwh,
-                        updated_at = now()
-                    """,
-                    (
-                        request.household_id,
-                        request.forecast_date,
-                        MODEL_NAME,
-                        str(_model_version.version),
-                        prediction,
-                    ),
-                )
-    except PsycopgError:
-        logger.exception("Échec de l'enregistrement d'une prévision dans PostgreSQL.")
-        raise HTTPException(
-            status_code=503,
-            detail="La prévision a été calculée mais n'a pas pu être enregistrée.",
-        ) from None
+                    cursor.execute(
+                        """
+                        INSERT INTO forecast_feature_observations (
+                            household_id, forecast_date, model_name, model_version,
+                            features
+                        ) VALUES (%s, %s, %s, %s, %s)
+                        ON CONFLICT (
+                            household_id, forecast_date, model_name, model_version
+                        )
+                        DO UPDATE SET
+                            features = EXCLUDED.features,
+                            observed_at = now()
+                        """,
+                        (
+                            request.household_id,
+                            request.forecast_date,
+                            MODEL_NAME,
+                            str(_model_version.version),
+                            Jsonb(request.features),
+                        ),
+                    )
+        except PsycopgError:
+            logger.exception("Échec de l'enregistrement d'une prévision dans PostgreSQL.")
+            raise HTTPException(
+                status_code=503,
+                detail="La prévision a été calculée mais n'a pas pu être enregistrée.",
+            ) from None
 
     return {
         "prediction_kwh": prediction,

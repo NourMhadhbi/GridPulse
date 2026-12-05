@@ -202,6 +202,139 @@ L'API expose également `/metrics` au format Prometheus avec le nombre et la dur
 
 Prometheus évalue aussi des règles d'alerte, visibles dans `http://127.0.0.1:9090/alerts` : `GridPulseApiDown` passe en alerte si l'API est indisponible pendant une minute ; `GridPulseHighHttp5xxRate` se déclenche si au moins cinq erreurs 5xx représentent plus de 5 % des requêtes pendant cinq minutes ; `GridPulseModelWapeHigh` se déclenche si le WAPE dépasse 20 % pendant 15 minutes avec au moins 30 prévisions évaluées. Les règles apparaissent dans Prometheus, mais aucune notification par courriel ou messagerie n'est configurée.
 
+#### Rejouer une prévision historique sans modifier les métriques
+
+Pour vérifier que l'API sait traiter une ligne du jeu de test, le script suivant prépare un corps de requête à partir des Parquet Silver et affiche la consommation réellement observée. Il ne fait pas lui-même l'appel `POST` :
+
+```powershell
+python scripts\build_historical_predict_payload.py
+```
+
+Le script écrit `data\historical_predict_payload.json`. Après toute modification du code de l'API, reconstruis et redémarre le conteneur :
+
+```powershell
+docker compose up -d --build api
+```
+
+Envoie ensuite le payload à l'API en désactivant sa persistance. C'est important pour ce rejeu : la date historique existe déjà dans le jeu de test et ne doit pas remplacer une ligne utilisée par les métriques :
+
+```powershell
+$body = Get-Content .\data\historical_predict_payload.json -Raw
+$result = Invoke-RestMethod `
+    -Uri "http://127.0.0.1:8000/predict?persist=false" `
+    -Method Post `
+    -ContentType "application/json" `
+    -Body $body
+$result
+```
+
+Compare `prediction_kwh` dans la réponse avec la consommation réelle affichée par le script. Cette vérification porte sur un seul exemple ; elle ne remplace pas une évaluation statistique. De plus, les variables météo sont celles observées à la date historique cible : ce rejeu valide l'intégration et la cohérence des variables, pas une simulation opérationnelle utilisant des prévisions météo disponibles la veille.
+
+#### Suivi de dérive des variables d'entrée
+
+L'API enregistre les variables envoyées au modèle pour chaque prévision persistée. Le suivi compare les distributions des 500 dernières requêtes maximum à une référence construite sur un échantillon déterministe du jeu de test historique. Il calcule le PSI par variable ; une variable est signalée à partir de `0.2`. Il faut au moins 30 prévisions récentes avant de calculer la dérive. Les appels `POST /predict?persist=false` ne sont volontairement pas enregistrés.
+
+Après avoir reconstruit l'API avec la version qui conserve les variables, démarre-la puis crée la référence pour la version champion actuellement servie :
+
+```powershell
+docker compose up -d --build api
+docker compose restart prometheus grafana
+python scripts\build_drift_reference.py
+```
+
+Le script affiche la version du modèle, la taille de l'échantillon utilisé et le nombre de lignes historiques incomplètes ignorées. La référence est enregistrée dans PostgreSQL. Vérifie son état avec :
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/drift-metrics
+```
+
+Le statut sera `insufficient_data` jusqu'à l'enregistrement d'au moins 30 prévisions persistées avec cette version du modèle ; avant la création de la référence, il sera `baseline_missing`. Ensuite, `GET /drift-metrics` retourne le PSI et le statut de chaque variable ; `/metrics` les expose à Prometheus. L'alerte `GridPulseFeatureDriftDetected` se déclenche si au moins une variable dépasse le seuil pendant 15 minutes avec un échantillon suffisant. Les prévisions d'avant cette mise à jour ne sont pas incluses, car leurs variables d'entrée n'étaient pas conservées. Après l'enregistrement d'une nouvelle version champion, relance ce script pour créer sa référence propre.
+
+#### Airflow : rejeu historique manuel
+
+Le dataset disponible se termine en 2014 : il ne permet pas une prévision opérationnelle pour demain en 2026. Le DAG Airflow fourni est donc un **rejeu de démonstration déclenché manuellement**. Le payload et sa consommation réelle sont d'abord préparés sur l'hôte avec `.venv`, puis Airflow les envoie au modèle via l'API avec `persist=false` et affiche l'erreur dans les journaux. Cette séparation évite une incompatibilité de lecture Parquet entre les dépendances locales et l'image Airflow. Le DAG ne planifie pas de tâche quotidienne et ne modifie ni les métriques ni l'historique de production. Une vraie planification quotidienne attendra une source récente de consommation et de météo.
+
+Définis un mot de passe local dans `.env` (sans le partager) :
+
+```text
+AIRFLOW_ADMIN_USERNAME=admin
+AIRFLOW_ADMIN_PASSWORD=choisir-un-mot-de-passe-local
+```
+
+À la racine du dépôt, lance Airflow avec son profil Compose :
+
+```powershell
+docker compose --profile airflow up -d --build airflow-init airflow-webserver airflow-scheduler
+docker compose ps
+```
+
+Avant chaque rejeu, prépare les deux fichiers sur l'hôte avec les Parquet locaux :
+
+```powershell
+python scripts\build_historical_predict_payload.py
+```
+
+Cette commande produit le payload et son fichier compagnon `.meta.json` dans `data`. Pour sélectionner une autre date historique, précise-la explicitement, par exemple :
+
+```powershell
+python scripts\build_historical_predict_payload.py --forecast-date 2014-01-15
+```
+
+La date choisie doit exister dans le jeu de test et disposer de variables historiques complètes. Tu peux aussi filtrer un foyer avec `--household-id MAC000003`. Après chaque génération, ouvre `http://127.0.0.1:8082`, connecte-toi avec les identifiants définis dans `.env`, active le DAG `gridpulse_historical_forecast_replay` s'il est en pause et déclenche-le manuellement. Consulte le journal de la tâche `replay_historical_forecast` pour la prévision et son écart avec la valeur observée. Après une modification du code Airflow, reconstruis et recrée les services avec `docker compose --profile airflow up -d --build --force-recreate airflow-init airflow-webserver airflow-scheduler`. Le suivi de dérive restera `insufficient_data` tant qu'il n'y aura pas 30 prévisions de fonctionnement persistées ; ce DAG de rejeu ne les alimente volontairement pas.
+
+Cette configuration locale utilise SQLite et `SequentialExecutor` pour limiter les ressources et éviter de mélanger la base Airflow avec les tables métier/MLflow. Elle sert au développement et à la démonstration, pas à un déploiement de production.
+
+#### Traitement historique batch et simulation Kafka/Spark Streaming
+
+Le pipeline sépare les périodes pour éviter de traiter deux fois les mêmes jours :
+
+- **Batch Spark** : les agrégats journaliers Silver antérieurs au `2014-01-01` sont filtrés et écrits dans `data/processed/historical_batch`.
+- **Streaming simulé** : une petite tranche du `2014-01-01` au `2014-02-28` est préparée sur l'hôte, publiée dans Kafka par Airflow, puis validée en continu par Spark Structured Streaming. Les événements valides sont écrits dans `data/processed/realtime_stream`; les événements rejetés sont conservés dans `data/processed/rejected_stream`.
+
+Le jeu s'arrête en 2014 : « temps réel » désigne ici un **rejeu historique chronologique avec une pause entre les messages**, et non une source live actuelle. Cette première étape ingère et valide des agrégats journaliers ; elle ne calcule pas encore les variables du modèle ni des prévisions.
+
+Lancer d'abord le batch historique :
+
+```powershell
+docker compose --profile data-pipeline run --build --rm spark-batch
+```
+
+Préparer ensuite un flux d'une semaine pour 20 foyers maximum. Le script lit les Parquet localement avec l'environnement Python du projet et écrit un JSONL lisible par Airflow, sans faire lire les Parquet au conteneur :
+
+```powershell
+python scripts\prepare_stream_replay.py --start-date 2014-01-01 --end-date 2014-01-07 --max-households 20
+```
+
+Démarrer Kafka, créer le topic avant le démarrage du consommateur Spark, puis démarrer Airflow et Spark :
+
+```powershell
+docker compose --profile data-pipeline --profile airflow up -d --build kafka kafka-init airflow-init airflow-webserver airflow-scheduler spark-streaming
+docker compose ps
+```
+
+Dans `http://127.0.0.1:8082`, active puis déclenche manuellement le DAG `gridpulse_streaming_replay`. Il publie les événements dans le topic `gridpulse.daily.readings` à raison d'environ 10 messages par seconde. Spark consomme ensuite le topic, par micro-lots de 20 messages, et ses journaux affichent le nombre de lignes valides et rejetées par micro-lot. Le service Spark reste en écoute après la fin du rejeu, mais n'effectue plus de calcul coûteux en l'absence de nouveaux messages.
+
+Vérifier la sortie depuis PowerShell :
+
+```powershell
+Get-ChildItem .\data\processed\historical_batch -Recurse -Filter *.parquet
+Get-ChildItem .\data\processed\realtime_stream_recovery -Recurse -Filter *.parquet
+Get-ChildItem .\data\processed\rejected_stream_recovery -Recurse -Filter *.json
+docker compose logs --tail 50 spark-streaming
+```
+
+Le réseau Compose `data-pipeline` est dédié à Kafka, Spark Streaming et au scheduler Airflow, afin que le nom de service `kafka` soit résolu de façon cohérente, indépendamment du réseau des autres services GridPulse. Le service `kafka-init` crée le topic et attend la disponibilité effective de l'API Kafka avant que Spark ne démarre. Le contrôle de santé Kafka teste l'ouverture du port local du broker. Pour un petit rejeu local, Spark utilise un cœur, limite chaque micro-lot à 20 messages et réduit le nombre de partitions shuffle. Les écritures Parquet/JSON sont isolées par numéro de micro-lot et remplacées de façon idempotente si Spark doit reprendre un lot.
+
+En cas de récupération après une panne Kafka/Spark, ne réutilise pas les anciens checkpoints : la configuration dédiée écrit alors dans `data/processed/realtime_stream_recovery` et `data/processed/checkpoints/daily_stream_recovery`. Les anciens résultats et checkpoints restent conservés pour diagnostic. Après une modification des DAG ou scripts, reconstruis l'image Airflow avec `docker compose --profile airflow up -d --build --force-recreate airflow-init airflow-webserver airflow-scheduler`.
+
+Si le même rejeu est publié plusieurs fois, Spark peut écrire plusieurs copies d'un même événement dans des micro-lots différents. Pour créer une sortie analytique dédupliquée sans modifier les sorties brutes de récupération, exécute :
+
+```powershell
+python scripts\compact_stream_replay.py
+```
+
+Le script conserve une ligne par `replay_id`, `household_id` et `day`, et refuse les doublons dont les valeurs sont contradictoires. La sortie est créée dans `data/processed/realtime_stream_curated.parquet`; si elle existe déjà, choisis un autre chemin avec `--output` plutôt que de l'écraser.
+
 #### Tableau de bord Grafana
 
 Ajoute un mot de passe local non partagé dans `.env` :
@@ -216,7 +349,7 @@ Puis, à la racine du dépôt, démarre Grafana (l'image est téléchargée au p
 docker compose up -d grafana
 ```
 
-Ouvre `http://127.0.0.1:3001` et connecte-toi avec l'utilisateur `admin` et le mot de passe défini dans `.env`. Le port local `3001` est redirigé vers le port `3000` de Grafana pour éviter les conflits avec un autre service. La source Prometheus et le tableau de bord **GridPulse - Monitoring** sont provisionnés automatiquement. Le tableau affiche la disponibilité de l'API, le débit de requêtes, la latence p95, les erreurs HTTP 5xx, le MAE/RMSE/WAPE et le nombre de prévisions évaluées. La cible `gridpulse-api` doit être `UP` dans Prometheus pour que les panneaux aient des données.
+Ouvre `http://127.0.0.1:3001` et connecte-toi avec l'utilisateur `admin` et le mot de passe défini dans `.env`. Le port local `3001` est redirigé vers le port `3000` de Grafana pour éviter les conflits avec un autre service. La source Prometheus et le tableau de bord **GridPulse - Monitoring** sont provisionnés automatiquement. Le tableau affiche la disponibilité de l'API, le débit de requêtes, la latence p95, les erreurs HTTP 5xx, le MAE/RMSE/WAPE, le nombre de prévisions évaluées et le PSI par variable. La cible `gridpulse-api` doit être `UP` dans Prometheus pour que les panneaux aient des données.
 
 `GET /model-metrics` renvoie aussi le nombre de prévisions évaluées, le MAE, le RMSE et le WAPE du modèle actuellement servi. Ces indicateurs utilisent les lignes de `forecast_predictions` qui ont une consommation réelle (`actual_kwh`). Les métriques déjà disponibles mesurent le jeu de test chargé ; les prévisions en production ne seront évaluées qu'une fois leur consommation réelle renseignée.
 

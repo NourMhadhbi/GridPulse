@@ -47,3 +47,32 @@ groups:
         annotations:
           summary: GridPulse forecast WAPE is above 20%
           description: The model WAPE has stayed above 20% for 15 minutes with at least 30 evaluated predictions.
+
+      - alert: GridPulseFeatureDriftDetected
+        expr: |
+          (
+            gridpulse_drifted_feature_count{
+              job="gridpulse-api",
+              model="gridpulse-forecast"
+            } > 0
+          )
+          and on (model, version)
+          (
+            gridpulse_feature_drift_sample_size{
+              job="gridpulse-api",
+              model="gridpulse-forecast"
+            } >= 30
+          )
+          and on (model, version)
+          (
+            gridpulse_feature_drift_evaluation_up{
+              job="gridpulse-api",
+              model="gridpulse-forecast"
+            } == 1
+          )
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: GridPulse input feature drift detected
+          description: At least one input feature has a PSI of 0.2 or higher for 15 minutes with at least 30 recent forecasts.

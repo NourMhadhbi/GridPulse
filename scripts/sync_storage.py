@@ -52,6 +52,25 @@ CREATE TABLE IF NOT EXISTS forecast_predictions (
         AND predicted_kwh < 'Infinity'::DOUBLE PRECISION
     )
 );
+
+CREATE TABLE IF NOT EXISTS forecast_feature_observations (
+    household_id TEXT NOT NULL,
+    forecast_date DATE NOT NULL,
+    model_name TEXT NOT NULL,
+    model_version TEXT NOT NULL,
+    features JSONB NOT NULL,
+    observed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (household_id, forecast_date, model_name, model_version)
+);
+
+CREATE TABLE IF NOT EXISTS forecast_drift_reference (
+    model_name TEXT NOT NULL,
+    model_version TEXT NOT NULL,
+    reference_data JSONB NOT NULL,
+    sample_size INTEGER NOT NULL CHECK (sample_size > 0),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (model_name, model_version)
+);
 """
 
 CREATE_STAGE_SQL = """

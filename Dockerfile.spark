@@ -1,0 +1,5 @@
+FROM apache/spark:3.5.1
+
+USER root
+WORKDIR /opt/gridpulse
+COPY spark /opt/gridpulse/spark
