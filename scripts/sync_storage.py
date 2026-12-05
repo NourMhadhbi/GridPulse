@@ -36,14 +36,16 @@ CREATE TABLE IF NOT EXISTS forecast_predictions (
     forecast_date DATE NOT NULL,
     model_name TEXT NOT NULL,
     model_version TEXT NOT NULL,
-    actual_kwh DOUBLE PRECISION NOT NULL,
+    actual_kwh DOUBLE PRECISION,
     predicted_kwh DOUBLE PRECISION NOT NULL,
     segment INTEGER,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (household_id, forecast_date, model_name, model_version),
     CHECK (
-        actual_kwh > '-Infinity'::DOUBLE PRECISION
-        AND actual_kwh < 'Infinity'::DOUBLE PRECISION
+        actual_kwh IS NULL OR (
+            actual_kwh > '-Infinity'::DOUBLE PRECISION
+            AND actual_kwh < 'Infinity'::DOUBLE PRECISION
+        )
     ),
     CHECK (
         predicted_kwh > '-Infinity'::DOUBLE PRECISION

@@ -170,7 +170,9 @@ python scripts\register_forecast_champion.py
 python -m uvicorn api.main:app --reload
 ```
 
-La documentation interactive est disponible sur `http://127.0.0.1:8000/docs`. `GET /health` indique la version chargée ; `GET /schema` retourne les variables exigées par `POST /predict`. Le endpoint de prévision attend les 44 variables déjà préparées par le pipeline ML (retards de consommation, calendrier, météo et profil du foyer) ; l'API ne transforme pas encore les données brutes.
+La documentation interactive est disponible sur `http://127.0.0.1:8000/docs`. `GET /health` indique la version chargée ; `GET /schema` retourne les variables exigées par `POST /predict`. Le endpoint de prévision attend l'identifiant du foyer, la date prévue et les 44 variables déjà préparées par le pipeline ML (retards de consommation, calendrier, météo et profil du foyer) ; l'API ne transforme pas encore les données brutes.
+
+Au démarrage, l'API prépare la table `forecast_predictions` dans PostgreSQL et autorise une valeur réelle nulle pour les prévisions qui n'ont pas encore été mesurées. Chaque requête valide à `POST /predict` enregistre ou met à jour la prévision du foyer, pour la date et la version du modèle utilisées. Si PostgreSQL est indisponible, l'API signale l'échec au lieu de renvoyer une réponse de succès non persistée.
 
 ## 7. Question métier
 
