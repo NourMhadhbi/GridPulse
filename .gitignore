@@ -15,3 +15,13 @@ notebooks/data
 
 # Cache Python
 __pycache__/
+
+# Suivi MLflow local
+mlflow.db
+mlflow.db-shm
+mlflow.db-wal
+mlartifacts/
+mlruns/
+
+# Notebooks exécutés localement
+notebooks/executed/

@@ -1,6 +1,12 @@
 pandas 
+numpy
 pyarrow 
 matplotlib 
 ipykernel
 openpyxl
 scipy
+joblib
+scikit-learn
+mlflow
+fastapi
+uvicorn

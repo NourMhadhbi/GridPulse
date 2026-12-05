@@ -8,7 +8,7 @@
 
 Chaque foyer équipé d'un compteur intelligent envoie un relevé de sa consommation d'électricité toutes les 30 minutes. À l'échelle d'une ville, cela représente des centaines de millions de mesures.
 
-GridPulse transforme cette masse de données brutes, souvent incomplètes et désordonnées, en informations claires et utiles : combien les foyers vont consommer demain, quels types de comportements existent, et quels foyers sont prêts à modifier leurs habitudes quand l'électricité coûte plus cher.
+GridPulse transforme cette masse de données brutes, souvent incomplètes et désordonnées, en prévisions de la consommation journalière des foyers pour le lendemain (J+1).
 
 ## 2. Le problème
 
@@ -16,19 +16,15 @@ Un fournisseur d'électricité fait face à plusieurs difficultés :
 
 - **Des données volumineuses et imparfaites** : relevés manquants, doublons, valeurs incohérentes, informations dispersées dans plusieurs fichiers.
 - **Des prévisions peu précises**, qui compliquent la planification de la production et l'estimation des factures.
-- **Une connaissance limitée des clients** : ils sont regroupés en grandes catégories, sans vision de leurs habitudes réelles.
-- **Des offres tarifaires mal ciblées** : proposer un tarif variable à tout le monde coûte cher et n'intéresse pas tout le monde.
 
 ## 3. L'objectif
 
-Mettre en place une chaîne complète de traitement des données, de la donnée brute jusqu'à l'information exploitable, afin de :
+Mettre en place une chaîne complète de traitement des données, de la donnée brute jusqu'à un service de prévision exploitable, afin de :
 
 1. **Centraliser et nettoyer** les données de consommation, de météo et de calendrier, pour disposer d'une base fiable.
 2. **Prévoir** la consommation des foyers pour le lendemain.
-3. **Regrouper** les foyers qui ont des habitudes de consommation similaires.
-4. **Identifier** les foyers les plus susceptibles de réduire leur consommation quand le prix de l'électricité est élevé.
-5. **Rendre les résultats accessibles** sous forme de tableaux de bord et de service pour d'autres applications.
-6. **Surveiller** les modèles dans le temps et les mettre à jour quand c'est nécessaire.
+3. **Exposer les prévisions** dans une API utilisable par d'autres applications.
+4. **Surveiller** la qualité des données et les performances du modèle dans le temps, puis le ré-entraîner si nécessaire.
 
 ## 4. Les données
 
@@ -45,7 +41,7 @@ https://www.kaggle.com/datasets/jeanmidev/smart-meters-in-london
 | Volume                       | Environ 167 millions de lignes, soit environ 10 Go            |
 | Informations complémentaires | Météo, jours fériés, catégorie socio-démographique des foyers |
 
-Une partie des foyers (environ 1 100) a testé en 2013 un tarif variable, où le prix de l'électricité change selon les moments de la journée. Les autres (environ 4 500) sont restés à un prix fixe. Cette différence permet d'étudier comment les habitudes changent quand le prix change.
+Les données comprennent également des foyers soumis à un tarif dynamique en 2013. Le type de tarif et le calendrier correspondant peuvent être utilisés comme variables explicatives de la prévision.
 
 ### Fichiers et colonnes principales
 
@@ -65,9 +61,9 @@ Une partie des foyers (environ 1 100) a testé en 2013 un tarif variable, où le
 2. **Explorer** les données (analyse exploratoire) pour comprendre leurs forces et leurs défauts.
 3. **Nettoyer et préparer** les données avec Spark : valeurs manquantes, doublons, valeurs anormales.
 4. **Transformer** les données : croisements entre fichiers, calculs agrégés et création des variables utiles à l'apprentissage automatique.
-5. **Simuler l'arrivée de nouvelles données chaque jour** avec Kafka et Spark Streaming, pour que les modèles puissent prédire la consommation de demain.
-6. **Entraîner et comparer des modèles** pour trois tâches de Machine Learning.
-7. **Servir les résultats** par une API et des tableaux de bord, **surveiller** les modèles et les **ré-entraîner** si besoin.
+5. **Simuler l'arrivée de nouvelles données chaque jour** avec Kafka et Spark Streaming, pour préparer les variables nécessaires à la prévision du lendemain.
+6. **Entraîner, comparer et suivre** des modèles de prévision de consommation J+1.
+7. **Servir les prévisions** par une API, **surveiller** les données et le modèle, puis le **ré-entraîner** si nécessaire.
 
 ## 6. Architecture
 
@@ -82,11 +78,11 @@ flowchart TB
         E["Spark Streaming<br/>validation"]
     end
     subgraph STO["Stockage"]
-        F["MinIO<br/>lac Parquet"]
+        F["SeaweedFS<br/>stockage objet S3, Parquet"]
         G["PostgreSQL<br/>data warehouse"]
     end
     subgraph MLS["ML et service"]
-        H["LightGBM<br/>+ scikit-learn"]
+        H["scikit-learn<br/>HistGradientBoosting"]
         I["MLflow<br/>suivi, registry"]
         J["FastAPI<br/>prédictions"]
     end
@@ -124,44 +120,51 @@ flowchart TB
 
 Légende des couleurs : vert pour les données (ingestion, traitement, stockage), violet pour le Machine Learning et le monitoring, gris pour les outils transversaux.
 
-Le projet suit un parcours en cinq étapes, du fichier brut jusqu'à la surveillance des résultats, complétées par des outils qui servent à toutes les étapes.
+Le projet suit un parcours en cinq étapes, du fichier brut jusqu'à la surveillance des prévisions, complétées par des outils qui servent à toutes les étapes.
 
 | Étape         | Rôle                                                                     | Outils                                                             |
 | ------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------ |
 | Ingestion     | Récupérer le jeu de données et simuler l'arrivée de nouveaux relevés     | Dataset Kaggle versionné avec DVC, producteur Python, Apache Kafka |
 | Traitement    | Nettoyer et préparer les données, en historique et en continu            | Spark batch, Spark Streaming                                       |
-| Stockage      | Conserver les données brutes et les données prêtes à analyser            | MinIO (lac Parquet), PostgreSQL (entrepôt de données)              |
-| ML et service | Entraîner, suivre et publier les modèles                                 | LightGBM, scikit-learn, MLflow, FastAPI                            |
+| Stockage      | Conserver les données brutes et les données prêtes à analyser            | SeaweedFS (stockage objet compatible S3, lac Parquet), PostgreSQL (entrepôt de données) |
+| ML et service | Entraîner, suivre et publier le modèle de prévision                       | scikit-learn (HistGradientBoosting), MLflow, FastAPI                 |
 | Monitoring    | Suivre l'API, afficher les indicateurs et détecter la dérive des données | Prometheus, Grafana, Evidently                                     |
 | Transversal   | Orchestrer, automatiser et tester                                        | Airflow, GitHub Actions, Pytest, Deepchecks                        |
 
 Quand Evidently détecte une dérive importante des données, un nouvel entraînement des modèles est déclenché : c'est la boucle de ré-entraînement visible sur le schéma.
 
-## 7. Les trois questions auxquelles le projet répond
+### Servir la prévision J+1 en local
 
-| Question                                                               | Intérêt                                                                 |
-| ---------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| **Combien un foyer va-t-il consommer demain ?**                        | Mieux planifier la production d'énergie et estimer des factures justes  |
-| **Quels types de foyers existent, selon leurs habitudes ?**            | Proposer des offres adaptées à chaque type de comportement              |
-| **Quels foyers réduiraient leur consommation si le prix augmentait ?** | Ne contacter que les foyers réellement intéressés par un tarif variable |
+Le modèle champion est enregistré dans le registre MLflow sous `gridpulse-forecast`, alias `champion`. Pour initialiser le registre local à partir du modèle entraîné, depuis la racine du dépôt, après avoir activé l'environnement virtuel et installé `notebooks/requirements.txt` :
+
+```powershell
+python scripts\register_forecast_champion.py
+python -m uvicorn api.main:app --reload
+```
+
+La documentation interactive est disponible sur `http://127.0.0.1:8000/docs`. `GET /health` indique la version chargée ; `GET /schema` retourne les variables exigées par `POST /predict`. Le endpoint de prévision attend les 44 variables déjà préparées par le pipeline ML (retards de consommation, calendrier, météo et profil du foyer) ; l'API ne transforme pas encore les données brutes.
+
+## 7. Question métier
+
+| Question                                      | Intérêt                                                                |
+| --------------------------------------------- | ---------------------------------------------------------------------- |
+| **Combien un foyer va-t-il consommer demain ?** | Mieux planifier la demande et estimer les consommations journalières. |
 
 ## 8. À qui s'adresse le projet
 
 - **Les analystes de l'énergie**, pour anticiper la demande.
-- **Les équipes marketing et tarification**, pour cibler leurs offres.
 - **Le service client et la facturation**, pour estimer et vérifier les consommations.
-- **Les équipes techniques**, pour suivre la santé des données et des résultats.
+- **Les équipes techniques**, pour suivre la qualité des données et les performances des prévisions.
 
 ## 9. Résultats attendus
 
 - Des données propres, centralisées et documentées.
 - Des prévisions de consommation plus fiables qu'une simple estimation de base.
-- Des groupes de foyers compréhensibles et exploitables par des non-spécialistes.
-- Une liste priorisée de foyers à cibler pour une offre de tarification variable.
-- Un suivi permanent de la qualité, avec alertes en cas de dérive.
+- Une API pour rendre les prévisions accessibles aux applications métier.
+- Un suivi de la qualité des données et des performances du modèle, avec alertes en cas de dérive.
 
 ## 10. Pourquoi ce projet est intéressant
 
 - Il repose sur des **données réelles et volumineuses**, avec les défauts que l'on rencontre en entreprise.
-- Il couvre **toute la chaîne** : de la donnée brute jusqu'à la décision, en passant par le nettoyage, la modélisation et la surveillance.
-- Il répond à un **besoin concret** : mieux comprendre et piloter la consommation d'électricité, un enjeu à la fois économique et environnemental.
+- Il couvre **toute la chaîne** : de la donnée brute jusqu'au service de prévision, en passant par le nettoyage, la modélisation et la surveillance.
+- Il répond à un **besoin concret** : anticiper la consommation d'électricité, un enjeu à la fois économique et environnemental.
