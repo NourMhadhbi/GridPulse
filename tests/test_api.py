@@ -1,12 +1,24 @@
+import importlib
 import unittest
 from datetime import date
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from fastapi import HTTPException
 from pydantic import ValidationError
 from psycopg import Error as PsycopgError
 
-from api import main
+with (
+    patch("mlflow.tracking.MlflowClient") as mlflow_client,
+    patch("mlflow.sklearn.load_model") as load_model,
+):
+    mock_model = MagicMock()
+    mock_model.feature_names_in_ = ["feature_a", "feature_b"]
+    load_model.return_value = mock_model
+    mlflow_client.return_value.get_model_version_by_alias.return_value = (
+        SimpleNamespace(version="test-version")
+    )
+    main = importlib.import_module("api.main")
 
 
 class ForecastApiTests(unittest.TestCase):
@@ -191,12 +203,14 @@ class ForecastApiTests(unittest.TestCase):
     def test_predict_reports_database_failure(
         self, predict_model: MagicMock, connect: MagicMock
     ) -> None:
-        with self.assertRaises(HTTPException) as raised:
-            main.predict(self.forecast_request())
+        with self.assertLogs("api.main", level="ERROR") as logged:
+            with self.assertRaises(HTTPException) as raised:
+                main.predict(self.forecast_request())
 
         self.assertEqual(raised.exception.status_code, 503)
         predict_model.assert_called_once()
         connect.assert_called_once()
+        self.assertIn("Échec de l'enregistrement", logged.output[0])
 
 
 if __name__ == "__main__":

@@ -220,6 +220,7 @@ python -m unittest discover -s tests -v
 ```
 
 La suite vérifie la sauvegarde des prévisions, la validation des variables, l'enregistrement des consommations réelles, les métriques du modèle et la gestion d'une erreur PostgreSQL.
+Le workflow GitHub Actions `.github/workflows/tests.yml` exécute automatiquement cette suite à chaque push et pull request. Le modèle et sa version MLflow sont simulés pendant les tests : le registre MLflow local et PostgreSQL ne sont pas nécessaires.
 
 Quand la consommation d'un foyer est connue, `PUT /actuals` renseigne les prévisions correspondantes encore en attente. L'endpoint ne modifie pas les valeurs réelles déjà présentes (notamment celles du jeu de test) et renvoie `404` si aucune prévision en attente n'existe pour le foyer et la date. La consommation doit être positive ou nulle. Exemple dans PowerShell, avec l'identifiant et la date de la prévision réelle :
 
