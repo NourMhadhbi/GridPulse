@@ -211,6 +211,16 @@ Ouvre `http://127.0.0.1:3001` et connecte-toi avec l'utilisateur `admin` et le m
 
 `GET /model-metrics` renvoie aussi le nombre de prévisions évaluées, le MAE, le RMSE et le WAPE du modèle actuellement servi. Ces indicateurs utilisent les lignes de `forecast_predictions` qui ont une consommation réelle (`actual_kwh`). Les métriques déjà disponibles mesurent le jeu de test chargé ; les prévisions en production ne seront évaluées qu'une fois leur consommation réelle renseignée.
 
+#### Tests automatisés de l'API
+
+Les tests utilisent `unittest` (inclus avec Python) et des doubles pour PostgreSQL ; ils ne modifient pas la base locale et ne nécessitent ni démarrage Docker ni installation supplémentaire. Depuis la racine du dépôt, avec `.venv` activé :
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+La suite vérifie la sauvegarde des prévisions, la validation des variables, l'enregistrement des consommations réelles, les métriques du modèle et la gestion d'une erreur PostgreSQL.
+
 Quand la consommation d'un foyer est connue, `PUT /actuals` renseigne les prévisions correspondantes encore en attente. L'endpoint ne modifie pas les valeurs réelles déjà présentes (notamment celles du jeu de test) et renvoie `404` si aucune prévision en attente n'existe pour le foyer et la date. La consommation doit être positive ou nulle. Exemple dans PowerShell, avec l'identifiant et la date de la prévision réelle :
 
 ```powershell
