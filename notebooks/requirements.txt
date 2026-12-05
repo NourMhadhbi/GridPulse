@@ -10,3 +10,6 @@ scikit-learn
 mlflow
 fastapi
 uvicorn
+s3fs
+psycopg[binary]
+python-dotenv

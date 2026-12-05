@@ -150,6 +150,17 @@ docker compose exec postgres pg_isready
 
 SeaweedFS est configuré pour créer les buckets `gridpulse-bronze` et `gridpulse-silver`. Les identifiants S3 locaux sont `SEAWEEDFS_ACCESS_KEY` et `SEAWEEDFS_SECRET_KEY` dans `.env`. Le déploiement `weed mini` est destiné au développement ; prévoir une configuration distribuée et des images épinglées avant toute utilisation en production.
 
+Depuis la racine du dépôt, après avoir activé `.venv`, installe les dépendances déclarées (dont le pilote PostgreSQL) puis synchronise la couche silver :
+
+```powershell
+python -m pip install -r notebooks\requirements.txt
+python scripts\sync_storage.py
+```
+
+Le script envoie les Parquet silver finaux dans le bucket `gridpulse-silver` (en ignorant les dossiers internes commençant par `_`) et indexe leurs chemins, tailles et empreintes SHA-256 dans `artifact_catalog`. Il charge aussi les prédictions de test et la version MLflow `champion` dans `forecast_predictions`. Une nouvelle exécution ignore les fichiers identiques et met à jour les lignes de prédiction correspondantes.
+
+Pour se connecter depuis la machine hôte, PostgreSQL est disponible sur `127.0.0.1:5433` (base `gridpulse`). Depuis un autre conteneur Compose, utiliser l'hôte `postgres` et le port `5432`.
+
 ### Servir la prévision J+1 en local
 
 Le modèle champion est enregistré dans le registre MLflow sous `gridpulse-forecast`, alias `champion`. Pour initialiser le registre local à partir du modèle entraîné, depuis la racine du dépôt, après avoir activé l'environnement virtuel et installé `notebooks/requirements.txt` :
