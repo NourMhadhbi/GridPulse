@@ -19,6 +19,8 @@ def main() -> None:
             "0.0.0.0",
             "--port",
             "5000",
+            "--allowed-hosts",
+            "mlflow:5000,localhost:5000,127.0.0.1:5000",
             "--backend-store-uri",
             backend_store_uri(),
             "--artifacts-destination",
