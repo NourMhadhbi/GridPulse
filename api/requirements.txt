@@ -1,0 +1,10 @@
+mlflow
+boto3
+pandas
+scikit-learn
+skops
+fastapi
+uvicorn
+psycopg[binary]
+python-dotenv
+prometheus-client

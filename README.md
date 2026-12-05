@@ -161,34 +161,44 @@ Le script envoie les Parquet silver finaux dans le bucket `gridpulse-silver` (en
 
 Pour se connecter depuis la machine hôte, PostgreSQL est disponible sur `127.0.0.1:5433` (base `gridpulse`). Depuis un autre conteneur Compose, utiliser l'hôte `postgres` et le port `5432`.
 
-### Servir la prévision J+1 en local
+### Servir la prévision J+1 avec MLflow centralisé
 
-Le modèle champion est enregistré dans le registre MLflow sous `gridpulse-forecast`, alias `champion`. Pour initialiser le registre local à partir du modèle entraîné, depuis la racine du dépôt, après avoir activé l'environnement virtuel et installé `notebooks/requirements.txt` :
+L'API et le script d'enregistrement utilisent le serveur MLflow Compose (`http://127.0.0.1:5000`). Le registre et les métadonnées MLflow sont stockés dans PostgreSQL ; le serveur MLflow transmet les artefacts du modèle vers le préfixe `mlflow-artifacts/` du bucket SeaweedFS `gridpulse-silver`. Les identifiants S3 ne sont utilisés que par le conteneur MLflow. PostgreSQL héberge les tables MLflow et les tables métier de l'API dans la même base.
+
+Ajoute cette variable à ton `.env` local (sans remplacer les autres valeurs) :
+
+```text
+MLFLOW_TRACKING_URI=http://127.0.0.1:5000
+```
+
+Depuis la racine du dépôt, démarre d'abord PostgreSQL, SeaweedFS et MLflow :
+
+```powershell
+docker compose up -d postgres seaweedfs mlflow
+docker compose ps
+```
+
+Attends que MLflow soit `healthy`. Puis, avec `.venv` activé, publie le modèle champion déjà entraîné vers le registre central. Cette commande crée une version MLflow et positionne l'alias `champion` :
 
 ```powershell
 python scripts\register_forecast_champion.py
-python -m uvicorn api.main:app --reload
 ```
 
-La documentation interactive est disponible sur `http://127.0.0.1:8000/docs`. `GET /health` indique la version chargée ; `GET /schema` retourne les variables exigées par `POST /predict`. Le endpoint de prévision attend l'identifiant du foyer, la date prévue et les 44 variables déjà préparées par le pipeline ML (retards de consommation, calendrier, météo et profil du foyer) ; l'API ne transforme pas encore les données brutes.
+Enfin, démarre l'API, Prometheus et Grafana dans Compose :
+
+```powershell
+docker compose up -d --build api prometheus grafana
+```
+
+L'API résout `models:/gridpulse-forecast@champion` au démarrage via le serveur MLflow, puis charge le modèle enregistré depuis SeaweedFS. Après avoir changé l'alias dans MLflow, redémarre le conteneur API pour charger la nouvelle version. L'image Docker de l'API ne contient pas une copie figée du modèle.
+
+Vérifie les services dans `docker compose ps`, la santé de l'API via `http://127.0.0.1:8000/health` et la documentation interactive via `http://127.0.0.1:8000/docs`. Si une ancienne API Uvicorn occupe déjà le port `8000`, arrête-la avant de démarrer le conteneur.
+
+`GET /health` indique la version chargée ; `GET /schema` retourne les variables exigées par `POST /predict`. Le endpoint de prévision attend l'identifiant du foyer, la date prévue et les variables déjà préparées par le pipeline ML (retards de consommation, calendrier, météo et profil du foyer) ; l'API ne transforme pas encore les données brutes.
 
 Au démarrage, l'API prépare la table `forecast_predictions` dans PostgreSQL et autorise une valeur réelle nulle pour les prévisions qui n'ont pas encore été mesurées. Chaque requête valide à `POST /predict` enregistre ou met à jour la prévision du foyer, pour la date et la version du modèle utilisées. Si PostgreSQL est indisponible, l'API signale l'échec au lieu de renvoyer une réponse de succès non persistée.
 
-L'API expose également `/metrics` au format Prometheus avec le nombre et la durée des requêtes HTTP. Après avoir installé les dépendances Python de `notebooks/requirements.txt`, démarre l'API dans un terminal :
-
-```powershell
-python -m pip install prometheus-client
-python -m uvicorn api.main:app --reload
-```
-
-Dans un autre terminal à la racine du dépôt, démarre Prometheus :
-
-```powershell
-docker compose pull prometheus
-docker compose up -d prometheus
-```
-
-Prometheus collecte les métriques toutes les 15 secondes via `host.docker.internal:8000/metrics`. Consulte `http://127.0.0.1:9090/targets` pour vérifier que la cible `gridpulse-api` est `UP`, puis `http://127.0.0.1:9090` pour explorer les métriques HTTP et les métriques de qualité (`gridpulse_forecast_mae_kwh`, `gridpulse_forecast_rmse_kwh`, `gridpulse_forecast_wape_percent`).
+L'API expose également `/metrics` au format Prometheus avec le nombre et la durée des requêtes HTTP. Prometheus est configuré pour collecter les métriques du conteneur API à `api:8000` sur le réseau Compose. Consulte `http://127.0.0.1:9090/targets` pour vérifier que la cible `gridpulse-api` est `UP`, puis `http://127.0.0.1:9090` pour explorer les métriques HTTP et les métriques de qualité (`gridpulse_forecast_mae_kwh`, `gridpulse_forecast_rmse_kwh`, `gridpulse_forecast_wape_percent`).
 
 Prometheus évalue aussi des règles d'alerte, visibles dans `http://127.0.0.1:9090/alerts` : `GridPulseApiDown` passe en alerte si l'API est indisponible pendant une minute ; `GridPulseHighHttp5xxRate` se déclenche si au moins cinq erreurs 5xx représentent plus de 5 % des requêtes pendant cinq minutes ; `GridPulseModelWapeHigh` se déclenche si le WAPE dépasse 20 % pendant 15 minutes avec au moins 30 prévisions évaluées. Les règles apparaissent dans Prometheus, mais aucune notification par courriel ou messagerie n'est configurée.
 
@@ -200,10 +210,9 @@ Ajoute un mot de passe local non partagé dans `.env` :
 GRAFANA_ADMIN_PASSWORD=choisir-un-mot-de-passe-local
 ```
 
-Puis, à la racine du dépôt, télécharge et démarre Grafana :
+Puis, à la racine du dépôt, démarre Grafana (l'image est téléchargée au premier lancement) :
 
 ```powershell
-docker compose pull grafana
 docker compose up -d grafana
 ```
 

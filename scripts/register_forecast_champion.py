@@ -1,16 +1,22 @@
 import json
+import os
 from pathlib import Path
 
 import joblib
 import mlflow
 import mlflow.sklearn
+from dotenv import load_dotenv
 from mlflow.tracking import MlflowClient
 
 
 ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(ROOT / ".env")
 MODEL_PATH = ROOT / "models" / "forecast_champion.joblib"
 METRICS_PATH = ROOT / "models" / "forecast_champion_metrics.json"
-TRACKING_URI = "sqlite:///" + (ROOT / "mlflow.db").as_posix()
+TRACKING_URI = os.environ.get(
+    "MLFLOW_TRACKING_URI",
+    "sqlite:///" + (ROOT / "mlflow.db").as_posix(),
+)
 EXPERIMENT_NAME = "gridpulse"
 REGISTERED_MODEL_NAME = "gridpulse-forecast"
 TRUSTED_SKOPS_TYPES = [

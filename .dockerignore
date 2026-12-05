@@ -1,0 +1,11 @@
+.dockerignore
+.env
+.git
+.venv
+__pycache__
+.dvc
+data
+mlartifacts
+mlflow.db*
+mlruns
+notebooks
