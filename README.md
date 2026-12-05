@@ -190,6 +190,8 @@ docker compose up -d prometheus
 
 Prometheus collecte les métriques toutes les 15 secondes via `host.docker.internal:8000/metrics`. Consulte `http://127.0.0.1:9090/targets` pour vérifier que la cible `gridpulse-api` est `UP`, puis `http://127.0.0.1:9090` pour explorer les métriques HTTP et les métriques de qualité (`gridpulse_forecast_mae_kwh`, `gridpulse_forecast_rmse_kwh`, `gridpulse_forecast_wape_percent`).
 
+Prometheus évalue aussi des règles d'alerte, visibles dans `http://127.0.0.1:9090/alerts` : `GridPulseApiDown` passe en alerte si l'API est indisponible pendant une minute ; `GridPulseHighHttp5xxRate` se déclenche si au moins cinq erreurs 5xx représentent plus de 5 % des requêtes pendant cinq minutes ; `GridPulseModelWapeHigh` se déclenche si le WAPE dépasse 20 % pendant 15 minutes avec au moins 30 prévisions évaluées. Les règles apparaissent dans Prometheus, mais aucune notification par courriel ou messagerie n'est configurée.
+
 #### Tableau de bord Grafana
 
 Ajoute un mot de passe local non partagé dans `.env` :

@@ -1,0 +1,49 @@
+groups:
+  - name: gridpulse-api
+    rules:
+      - alert: GridPulseApiDown
+        expr: up{job="gridpulse-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: GridPulse API is unavailable
+          description: Prometheus has been unable to scrape the GridPulse API for at least one minute.
+
+      - alert: GridPulseHighHttp5xxRate
+        expr: |
+          (
+            sum(rate(gridpulse_http_requests_total{job="gridpulse-api",status=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(gridpulse_http_requests_total{job="gridpulse-api"}[5m])), 0.000001)
+          ) > 0.05
+          and
+          sum(increase(gridpulse_http_requests_total{job="gridpulse-api",status=~"5.."}[5m])) >= 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: GridPulse API has an elevated HTTP 5xx rate
+          description: More than 5% of at least five API requests failed with HTTP 5xx during the last five minutes.
+
+      - alert: GridPulseModelWapeHigh
+        expr: |
+          (
+            gridpulse_forecast_wape_percent{
+              job="gridpulse-api",
+              model="gridpulse-forecast"
+            } > 20
+          )
+          and on (model, version)
+          (
+            gridpulse_forecast_evaluated_predictions{
+              job="gridpulse-api",
+              model="gridpulse-forecast"
+            } >= 30
+          )
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: GridPulse forecast WAPE is above 20%
+          description: The model WAPE has stayed above 20% for 15 minutes with at least 30 evaluated predictions.
