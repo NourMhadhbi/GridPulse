@@ -150,10 +150,10 @@ docker compose exec postgres pg_isready
 
 SeaweedFS est configuré pour créer les buckets `gridpulse-bronze` et `gridpulse-silver`. Les identifiants S3 locaux sont `SEAWEEDFS_ACCESS_KEY` et `SEAWEEDFS_SECRET_KEY` dans `.env`. Le déploiement `weed mini` est destiné au développement ; prévoir une configuration distribuée et des images épinglées avant toute utilisation en production.
 
-Depuis la racine du dépôt, après avoir activé `.venv`, installe les dépendances déclarées (dont le pilote PostgreSQL) puis synchronise la couche silver :
+Depuis la racine du dépôt, après avoir activé `.venv`, installe uniquement le pilote PostgreSQL requis (s'il n'est pas déjà installé), puis synchronise la couche silver :
 
 ```powershell
-python -m pip install -r notebooks\requirements.txt
+python -m pip install "psycopg[binary]"
 python scripts\sync_storage.py
 ```
 
