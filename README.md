@@ -135,7 +135,7 @@ Quand Evidently détecte une dérive importante des données, un nouvel entraîn
 
 ### Démarrer le stockage local
 
-Le fichier `docker-compose.yml` démarre SeaweedFS (API S3 sur le port 8333) et PostgreSQL. Les ports sont liés à `127.0.0.1` pour limiter l'accès à la machine locale. Les données persistent dans des volumes Docker nommés.
+Le fichier `docker-compose.yml` démarre SeaweedFS (API S3 sur le port 8333) et PostgreSQL (port hôte 5433, port conteneur 5432). Les ports sont liés à `127.0.0.1` pour limiter l'accès à la machine locale. Les données persistent dans des volumes Docker nommés.
 
 Depuis la racine du dépôt, copie `.env.example` vers `.env`, puis remplace les deux valeurs de démonstration par des secrets locaux. Ne partage pas et ne committe pas le fichier `.env`. Ensuite, récupère les images et démarre les services :
 
